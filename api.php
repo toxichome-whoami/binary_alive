@@ -137,7 +137,8 @@ if ($action === 'control') {
     $results = [];
     foreach ($processes as $process) {
         if ($cmd === 'start') {
-            $pid = ProcessManager::startProcess($process);
+            $existingPid = ProcessManager::isRunning($process);
+            $pid = $existingPid ?: ProcessManager::startProcess($process);
             if ($pid) {
                 $pdo->prepare("UPDATE processes SET pid = ?, status = 'running' WHERE id = ?")->execute([$pid, $process['id']]);
                 if (!ProcessManager::isDaemonRunning()) {
@@ -147,19 +148,13 @@ if ($action === 'control') {
             $auth->getLogger()->logAudit($_SESSION['user_id'], 'process_start', "Process: {$process['name']}");
             $results[$process['id']] = ['success' => (bool)$pid, 'pid' => $pid];
         } elseif ($cmd === 'stop') {
-            $pid = ProcessManager::isRunning($process);
-            if ($pid) {
-                ProcessManager::stopProcess($pid);
-            }
+            ProcessManager::stopAllInstances($process);
             // User explicitly stopped this process: persist 'stopped' status so auto-restart will not revive it
             $pdo->prepare("UPDATE processes SET pid = NULL, status = 'stopped' WHERE id = ?")->execute([$process['id']]);
             $auth->getLogger()->logAudit($_SESSION['user_id'], 'process_stop', "Process: {$process['name']}");
             $results[$process['id']] = ['success' => true];
         } elseif ($cmd === 'restart') {
-            $pid = ProcessManager::isRunning($process);
-            if ($pid) {
-                ProcessManager::stopProcess($pid);
-            }
+            ProcessManager::stopAllInstances($process);
             $newPid = ProcessManager::startProcess($process);
             if ($newPid) {
                 $pdo->prepare("UPDATE processes SET pid = ?, status = 'running', last_restart = CURRENT_TIMESTAMP, restart_count = COALESCE(restart_count, 0) + 1 WHERE id = ?")->execute([$newPid, $process['id']]);
@@ -296,8 +291,7 @@ if ($action === 'delete_process') {
     $stmt->execute([$id]);
     $process = $stmt->fetch(PDO::FETCH_ASSOC);
     if ($process) {
-        $pid = ProcessManager::isRunning($process);
-        if ($pid) ProcessManager::stopProcess($pid);
+        ProcessManager::stopAllInstances($process);
 
         $pdo->prepare("DELETE FROM processes WHERE id = ?")->execute([$id]);
         $auth->getLogger()->logAudit($_SESSION['user_id'], 'delete_process', "Deleted process: {$process['name']}");
@@ -399,10 +393,7 @@ if ($action === 'terminal') {
 
         if ($targetProc) {
             if ($actionType === 'stop') {
-                $pPid = ProcessManager::isRunning($targetProc);
-                if ($pPid) {
-                    ProcessManager::stopProcess($pPid);
-                }
+                ProcessManager::stopAllInstances($targetProc);
                 $pdo->prepare("UPDATE processes SET pid = NULL, status = 'stopped' WHERE id = ?")->execute([$targetProc['id']]);
                 $auth->getLogger()->logAudit($_SESSION['user_id'], 'terminal_process_stop', "Stopped {$targetProc['name']}");
                 echo json_encode([
@@ -415,7 +406,8 @@ if ($action === 'terminal') {
                 ]);
                 exit;
             } elseif ($actionType === 'start') {
-                $newPid = ProcessManager::startProcess($targetProc);
+                $existingPid = ProcessManager::isRunning($targetProc);
+                $newPid = $existingPid ?: ProcessManager::startProcess($targetProc);
                 if ($newPid) {
                     $pdo->prepare("UPDATE processes SET pid = ?, status = 'running' WHERE id = ?")->execute([$newPid, $targetProc['id']]);
                     if (!ProcessManager::isDaemonRunning()) {
@@ -423,7 +415,9 @@ if ($action === 'terminal') {
                     }
                     echo json_encode([
                         'success' => true,
-                        'output' => "[Binary Alive] Process '{$targetProc['name']}' started with PID $newPid.\n",
+                        'output' => $existingPid
+                            ? "[Binary Alive] Process '{$targetProc['name']}' is already running (PID $newPid).\n"
+                            : "[Binary Alive] Process '{$targetProc['name']}' started with PID $newPid.\n",
                         'exit_code' => 0,
                         'timed_out' => false,
                         'cwd' => $cwd,
@@ -441,8 +435,7 @@ if ($action === 'terminal') {
                 }
                 exit;
             } elseif ($actionType === 'restart') {
-                $pPid = ProcessManager::isRunning($targetProc);
-                if ($pPid) ProcessManager::stopProcess($pPid);
+                ProcessManager::stopAllInstances($targetProc);
                 $newPid = ProcessManager::startProcess($targetProc);
                 if ($newPid) {
                     $pdo->prepare("UPDATE processes SET pid = ?, status = 'running', last_restart = CURRENT_TIMESTAMP, restart_count = COALESCE(restart_count, 0) + 1 WHERE id = ?")->execute([$newPid, $targetProc['id']]);

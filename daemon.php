@@ -140,6 +140,12 @@ while (true) {
                 if ((int)$process['pid'] !== (int)$pid) {
                     $pdo->prepare("UPDATE processes SET pid = ?, status = 'running' WHERE id = ?")->execute([$pid, $process['id']]);
                 }
+
+                // Automatically clean up any duplicate running instances
+                $killedDuplicates = ProcessManager::deduplicateProcess($process, (int)$pid);
+                if ($killedDuplicates > 0) {
+                    daemon_log("Terminated $killedDuplicates duplicate instance(s) of '{$process['name']}' (kept PID $pid).");
+                }
             }
         }
     } catch (Throwable $e) {

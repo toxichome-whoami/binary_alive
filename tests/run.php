@@ -327,6 +327,12 @@ function runProcessManagerTest(): void {
         $alivePid = ProcessManager::isRunning($testProcess);
         TestRunner::assertTrue(($alivePid > 0), "ProcessManager::isRunning confirms process is alive");
 
+        // 4b. Duplicate-start guard (even without PID in input array)
+        $untrackedCopy = $testProcess;
+        unset($untrackedCopy['pid']);
+        $secondPid = ProcessManager::startProcess($untrackedCopy);
+        TestRunner::assertEquals($pid, $secondPid, "Duplicate startProcess returns existing PID ($pid) without spawning a second instance");
+
         // 5. Per-process resource metrics
         $metrics = ProcessManager::getMetrics($pid);
         TestRunner::assertTrue(isset($metrics['cpu']), "Process metrics contain CPU metric");
@@ -335,8 +341,8 @@ function runProcessManagerTest(): void {
         TestRunner::assertMatches('/[0-9\.]+\s*MB/', (string)$metrics['mem'], "RAM metric formatted in MB (" . $metrics['mem'] . ")");
 
         // 6. Clean process termination
-        $stopped = ProcessManager::stopProcess($pid);
-        TestRunner::assertTrue($stopped, "ProcessManager::stopProcess successfully invoked");
+        $stopped = ProcessManager::stopAllInstances($testProcess);
+        TestRunner::assertTrue($stopped, "ProcessManager::stopAllInstances successfully invoked");
 
         usleep(300000); // 300ms
 

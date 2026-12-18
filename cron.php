@@ -38,29 +38,40 @@ try {
     ProcessManager::preloadBatchMetrics();
 
     // Auto-revive background supervisor daemon if host/CloudLinux terminated it
-    if (!empty($processes) && !ProcessManager::isDaemonRunning()) {
-        ProcessManager::startDaemon();
+    $daemonActive = ProcessManager::isDaemonRunning();
+    if (!empty($processes) && !$daemonActive) {
+        $daemonActive = ProcessManager::startDaemon();
     }
 
-    foreach ($processes as $process) {
-        $pid = ProcessManager::isRunning($process);
+    // Only run direct process supervision in cron if the background daemon is unavailable;
+    // otherwise daemon.php handles supervision every 2 seconds without racing cron.php.
+    if (!$daemonActive) {
+        foreach ($processes as $process) {
+            $pid = ProcessManager::isRunning($process);
 
-        if (!$pid) {
-            // Process crashed; restart it
-            $newPid = ProcessManager::startProcess($process);
+            if (!$pid) {
+                // Process crashed; restart it
+                $newPid = ProcessManager::startProcess($process);
 
-            if ($newPid) {
-                $stmt = $pdo->prepare("UPDATE processes SET pid = ?, status = 'running', last_restart = CURRENT_TIMESTAMP, restart_count = COALESCE(restart_count, 0) + 1 WHERE id = ?");
-                $stmt->execute([$newPid, $process['id']]);
-                @file_put_contents(__DIR__ . '/db/.cron.log', '[' . date('Y-m-d H:i:s') . "] Process '{$process['name']}' revived with PID $newPid\n", FILE_APPEND);
+                if ($newPid) {
+                    $stmt = $pdo->prepare("UPDATE processes SET pid = ?, status = 'running', last_restart = CURRENT_TIMESTAMP, restart_count = COALESCE(restart_count, 0) + 1 WHERE id = ?");
+                    $stmt->execute([$newPid, $process['id']]);
+                    @file_put_contents(__DIR__ . '/db/.cron.log', '[' . date('Y-m-d H:i:s') . "] Process '{$process['name']}' revived with PID $newPid\n", FILE_APPEND);
+                } else {
+                    $pdo->prepare("UPDATE processes SET pid = NULL, status = 'crashed' WHERE id = ?")->execute([$process['id']]);
+                    @file_put_contents(__DIR__ . '/db/.cron.log', '[' . date('Y-m-d H:i:s') . "] Failed to revive process '{$process['name']}'\n", FILE_APPEND);
+                }
             } else {
-                $pdo->prepare("UPDATE processes SET pid = NULL, status = 'crashed' WHERE id = ?")->execute([$process['id']]);
-                @file_put_contents(__DIR__ . '/db/.cron.log', '[' . date('Y-m-d H:i:s') . "] Failed to revive process '{$process['name']}'\n", FILE_APPEND);
-            }
-        } else {
-            // Update PID if it changed out of band
-            if ((int)$process['pid'] !== (int)$pid) {
-                $pdo->prepare("UPDATE processes SET pid = ?, status = 'running' WHERE id = ?")->execute([$pid, $process['id']]);
+                // Update PID if it changed out of band
+                if ((int)$process['pid'] !== (int)$pid) {
+                    $pdo->prepare("UPDATE processes SET pid = ?, status = 'running' WHERE id = ?")->execute([$pid, $process['id']]);
+                }
+
+                // Clean up any duplicate running instances
+                $killedDuplicates = ProcessManager::deduplicateProcess($process, (int)$pid);
+                if ($killedDuplicates > 0) {
+                    @file_put_contents(__DIR__ . '/db/.cron.log', '[' . date('Y-m-d H:i:s') . "] Terminated $killedDuplicates duplicate instance(s) of '{$process['name']}' (kept PID $pid)\n", FILE_APPEND);
+                }
             }
         }
     }
